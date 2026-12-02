@@ -50,7 +50,7 @@
     "@iobroker/testing": "^6.3.2",
     "@tsconfig/node22": "^22.0.7",
     "@types/iobroker": "npm:@iobroker/types@^7.2.3",
-    "@types/node": "^22.0.0",
+    "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
     "@vitest/coverage-v8": "^5.1.0",
     "iobroker-adapter-checks": "^0.42.0",
