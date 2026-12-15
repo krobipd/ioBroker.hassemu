@@ -458,6 +458,17 @@ const SECRET_NAME_PHRASES = [
   "^.*token$",
 ];
 const SECRET_NAME = new RegExp(SECRET_NAME_PHRASES.join("|"), "i");
+/**
+ * Whether a name is a secret: it or its singular (the name without its final s) meets the list (round 189, R189-28) — the
+ * list's anchor `$` let every plural through, `oauth2Tokens` of ioBroker's OAuth component among them. The same rule as
+ * `is_secret_name` of scripts/check-object-inventory.py.
+ *
+ * @param {string} name the field's name
+ * @returns {boolean} true for a secret
+ */
+function isSecretName(name) {
+  return SECRET_NAME.test(name) || (/s$/i.test(name) && SECRET_NAME.test(name.slice(0, -1)));
+}
 const SEALED = "$encrypted";
 const fileStorage = () => (run.testDir ? path.join(run.testDir, "iobroker-data", "files", `${run.adapter}.0`) : "");
 /**
@@ -475,7 +486,7 @@ function secretFields(node, at = "") {
     return [];
   }
   return Object.entries(node).flatMap(([name, value]) => [
-    .../** @type {Array<[string, unknown]>} */ (SECRET_NAME.test(name) ? [[`${at}${name}`, value]] : []),
+    .../** @type {Array<[string, unknown]>} */ (isSecretName(name) ? [[`${at}${name}`, value]] : []),
     ...secretFields(value, `${at}${name}.`),
   ]);
 }
@@ -1387,9 +1398,10 @@ async function stampsOf(harness, ids) {
 // workshop lock decides: its holder must be an ancestor of this process (with-werkstatt-lock.py, pre-release.py). No such
 // folder (the CI, a clone elsewhere): nothing to hold. Round 139 (govee 2026-10-21, krobi): the flock decides, not the
 // holder file — a killed holder leaves its text behind, and a PID the system hands out again could name an ancestor.
-// The probe is the system's lockf(1) (the workshop is a Mac; an adapter carries no Python, mcm1957): -k keeps the
-// lock file (without it lockf deletes the file), -t 0 waits for nothing; exit 0 = free, 75 = held.
-const LOCKF_HELD = 75;
+// The probe is the system's flock(1) (round 193: the workshop is the Debian machine, util-linux; an adapter carries no
+// Python, mcm1957) — the same flock(2) the Python holder takes: -n waits for nothing, -E 75 names the conflict, the lock
+// file stays; exit 0 = free, 75 = held.
+const FLOCK_HELD = 75;
 
 function workshopMutexProblem(startDir) {
   const { execFileSync, spawnSync } = require("node:child_process");
@@ -1398,12 +1410,14 @@ function workshopMutexProblem(startDir) {
     const locks = path.join(dir, ".cache", "locks");
     const lockFile = path.join(locks, "werkstatt-pruefung.lock");
     if (fs.existsSync(lockFile)) {
-      const probe = spawnSync("lockf", ["-k", "-s", "-t", "0", lockFile, "/usr/bin/true"], { encoding: "utf8" });
+      const probe = spawnSync("flock", ["-n", "-E", String(FLOCK_HELD), lockFile, "/usr/bin/true"], {
+        encoding: "utf8",
+      });
       if (probe.status === 0) {
         return `the workshop mutex (${locks}) is not held — start the run through werkbank-run.py hand`;
       }
-      if (probe.status !== LOCKF_HELD) {
-        return `the workshop mutex (${locks}) cannot be probed (lockf: ${probe.error?.message ?? `exit ${probe.status}`})`;
+      if (probe.status !== FLOCK_HELD) {
+        return `the workshop mutex (${locks}) cannot be probed (flock: ${probe.error?.message ?? `exit ${probe.status}`})`;
       }
       let holder = null;
       try {
@@ -2335,7 +2349,12 @@ module.exports = function fleetSuites(templateSuite, ctx) {
     return { mark, ...endOf(harness) };
   }
   // round 177: what the process of ONE start wrote into RESOURCE_DIR — a file's time says only that it was written
-  // since the mark, and an earlier start's file written in the same millisecond passes it; its name was there before
+  // since the mark, and an earlier start's file written in the same millisecond passes it; its name was there before.
+  // Round 193 (P1): Linux stamps a file with the kernel's coarse clock, up to one tick behind `Date.now()` — a record
+  // written right after the mark looked older than it and was dropped (measured 2026-12-01 in the Debian machine, two
+  // start-failure suites red). The mark reaches back FILE_CLOCK_SLACK_MS; a file that was there before it is excluded
+  // by its name all the same.
+  const FILE_CLOCK_SLACK_MS = 50;
   const startMark = () => {
     let earlier = [];
     try {
@@ -2343,7 +2362,7 @@ module.exports = function fleetSuites(templateSuite, ctx) {
     } catch {
       // no record of any process yet
     }
-    return { since: Date.now(), earlier: new Set(earlier) };
+    return { since: Date.now() - FILE_CLOCK_SLACK_MS, earlier: new Set(earlier) };
   };
   const startLines = (suffix, mark) => probeLines(suffix, mark.since).filter(r => !mark.earlier.has(r.pid + suffix));
   const endOf = harness => ({
